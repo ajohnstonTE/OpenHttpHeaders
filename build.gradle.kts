@@ -1,8 +1,8 @@
 import org.jetbrains.kotlin.gradle.tasks.KotlinCompile
 
 plugins {
-  kotlin("jvm") version "1.7.10"
-  id("org.jetbrains.dokka") version "1.7.10"
+  kotlin("jvm") version "1.9.25"
+  id("org.jetbrains.dokka") version "1.9.20"
   `maven-publish`
   signing
   id("com.adarshr.test-logger") version "3.2.0"

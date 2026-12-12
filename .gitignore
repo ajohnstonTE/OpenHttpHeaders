@@ -18,3 +18,5 @@ out/
 
 # Avoid ignoring Gradle wrapper properties
 !gradle-wrapper.properties
+
+.cursor/
