@@ -94,6 +94,39 @@ Note: `cleanTest` is necessary because Gradle may otherwise detect that no
 changes to the tested code have occurred and skip running tests. The above
 guarantees that the tests are run when requested. 
 
+### Benchmarks
+
+Benchmarks use JMH with GC allocation profiling (`-prof gc`) and compare the
+parser DSL against the existing regex header parsers alongside isolated engine
+microbenchmarks.
+
+1. Run the benchmark suite (writes raw JMH output to `build/results/jmh/results.json`):
+
+```shell
+./gradlew jmh
+```
+
+For quicker iteration on a single benchmark class or method, pass Gradle properties:
+
+```shell
+./gradlew jmh -PjmhIncludes=AcceptHeaderBenchmark -PjmhForks=1 -PjmhWarmupIterations=2 -PjmhIterations=3
+```
+
+2. Record an official run into `benchmarks/history.jsonl` (`-Pname` is required;
+   `-Pnotes` is optional):
+
+```shell
+./gradlew recordBenchmark -Pname="baseline"
+./gradlew recordBenchmark -Pname="ascii-bitmask" -Pnotes="Replace SetCharMatcher with bitmask"
+```
+
+3. View charts and run history locally (serves `benchmarks/` on `http://localhost:8765/`,
+   override with `-Pport=8080`; press Enter or Ctrl+C to stop):
+
+```shell
+./gradlew serveBenchmarks
+```
+
 ### Publish
 
 Add to `~/.gradle/gradle.properties` (or create if it doesn't already exist):

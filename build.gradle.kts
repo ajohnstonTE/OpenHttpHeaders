@@ -1,3 +1,7 @@
+import groovy.json.JsonOutput
+import groovy.json.JsonSlurper
+import java.time.OffsetDateTime
+import java.time.format.DateTimeFormatter
 import org.jetbrains.kotlin.gradle.tasks.KotlinCompile
 
 plugins {
@@ -6,6 +10,7 @@ plugins {
   `maven-publish`
   signing
   id("com.adarshr.test-logger") version "3.2.0"
+  id("me.champeau.jmh") version "0.7.2"
 }
 
 repositories {
@@ -27,6 +32,31 @@ tasks.withType<KotlinCompile> {
 
 tasks.withType<Test>().configureEach {
   useJUnitPlatform()
+}
+
+kotlin {
+  target.compilations.getByName("jmh")
+      .associateWith(target.compilations.getByName("main"))
+}
+
+jmh {
+  jmhVersion.set("1.37")
+  benchmarkMode.set(listOf("avgt"))
+  timeUnit.set("us")
+  warmupIterations.set((findProperty("jmhWarmupIterations") as String?)?.toInt() ?: 3)
+  iterations.set((findProperty("jmhIterations") as String?)?.toInt() ?: 5)
+  warmup.set((findProperty("jmhWarmup") as String?) ?: "500ms")
+  timeOnIteration.set((findProperty("jmhTime") as String?) ?: "500ms")
+  fork.set((findProperty("jmhForks") as String?)?.toInt() ?: 2)
+  profilers.set(listOf("gc"))
+  resultFormat.set("JSON")
+  resultsFile.set(project.file("${project.buildDir}/results/jmh/results.json"))
+  includeTests.set(false)
+  duplicateClassesStrategy.set(DuplicatesStrategy.WARN)
+  val includesProp = findProperty("jmhIncludes") as String?
+  if (!includesProp.isNullOrBlank()) {
+    includes.set(includesProp.split(",").map { it.trim() })
+  }
 }
 
 java {
@@ -98,4 +128,148 @@ signing {
   //  https://docs.gradle.org/current/userguide/signing_plugin.html#sec:signatory_credentials)
   useGpgCmd()
   sign(publishing.publications)
+}
+
+fun runGitCommand(vararg args: String): String? {
+  return try {
+    val process = ProcessBuilder("git", *args)
+        .directory(rootProject.projectDir)
+        .redirectErrorStream(true)
+        .start()
+    val output = process.inputStream.bufferedReader().readText().trim()
+    if (process.waitFor() == 0) output else null
+  } catch (_: Exception) {
+    null
+  }
+}
+
+fun toFiniteDouble(value: Any?): Double? {
+  val d = when (value) {
+    is Number -> value.toDouble()
+    is String -> value.toDoubleOrNull()
+    else -> null
+  }
+  return if (d != null && d.isFinite()) d else null
+}
+
+tasks.register("recordBenchmark") {
+  group = "benchmarking"
+  description = "Appends the latest JMH results.json as a named run to benchmarks/history.jsonl (-Pname=\"...\" required)"
+
+  doLast {
+    val cliProps = gradle.startParameter.projectProperties
+    val runName = cliProps["name"]?.trim()
+    if (runName.isNullOrEmpty()) {
+      throw GradleException(
+          "Missing required property -Pname=\"...\". " +
+              "Example: .\\gradlew.bat recordBenchmark -Pname=\"baseline\""
+      )
+    }
+    val runNotes = cliProps["notes"]?.trim()?.takeIf { it.isNotEmpty() }
+
+    val jmhResultsFile = project.file("${project.buildDir}/results/jmh/results.json")
+    if (!jmhResultsFile.exists()) {
+      throw GradleException(
+          "No JMH results found at ${jmhResultsFile.path}. Run .\\gradlew.bat jmh first."
+      )
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    val rawEntries = JsonSlurper().parse(jmhResultsFile) as List<Map<String, Any?>>
+    if (rawEntries.isEmpty()) {
+      throw GradleException("JMH results file ${jmhResultsFile.path} contains no benchmark entries.")
+    }
+
+    val benchmarksDir = rootProject.file("benchmarks")
+    benchmarksDir.mkdirs()
+    val historyFile = File(benchmarksDir, "history.jsonl")
+
+    val existingRuns = if (historyFile.exists()) {
+      historyFile.readLines()
+          .map { it.trim() }
+          .filter { it.isNotEmpty() }
+          .mapNotNull { line ->
+            @Suppress("UNCHECKED_CAST")
+            (JsonSlurper().parseText(line) as? Map<String, Any?>)?.get("run") as? Number
+          }
+          .map { it.toInt() }
+    } else {
+      emptyList()
+    }
+    val nextRun = (existingRuns.maxOrNull() ?: 0) + 1
+
+    val benchmarksMap = linkedMapOf<String, Map<String, Any?>>()
+    for (entry in rawEntries) {
+      val fullName = entry["benchmark"] as String
+      val parts = fullName.split('.')
+      val shortName = if (parts.size >= 2) "${parts[parts.size - 2]}.${parts.last()}" else fullName
+
+      @Suppress("UNCHECKED_CAST")
+      val params = (entry["params"] as? Map<String, Any?>).orEmpty()
+      val paramSuffix = if (params.isEmpty()) {
+        ""
+      } else {
+        params.entries
+            .sortedBy { it.key }
+            .joinToString(prefix = "[", postfix = "]", separator = ",") { "${it.key}=${it.value}" }
+      }
+      val key = "$shortName$paramSuffix"
+
+      @Suppress("UNCHECKED_CAST")
+      val primary = entry["primaryMetric"] as Map<String, Any?>
+      @Suppress("UNCHECKED_CAST")
+      val secondary = (entry["secondaryMetrics"] as? Map<String, Any?>).orEmpty()
+      @Suppress("UNCHECKED_CAST")
+      val allocMetric = secondary["gc.alloc.rate.norm"] as? Map<String, Any?>
+
+      val metricRecord = linkedMapOf<String, Any?>(
+          "score" to toFiniteDouble(primary["score"]),
+          "scoreError" to toFiniteDouble(primary["scoreError"]),
+          "unit" to primary["scoreUnit"],
+      )
+      if (allocMetric != null) {
+        metricRecord["allocBytes"] = toFiniteDouble(allocMetric["score"])
+        metricRecord["allocError"] = toFiniteDouble(allocMetric["scoreError"])
+      }
+      benchmarksMap[key] = metricRecord
+    }
+
+    val first = rawEntries.first()
+    val gitCommit = runGitCommand("rev-parse", "--short", "HEAD")
+    val gitBranch = runGitCommand("rev-parse", "--abbrev-ref", "HEAD")
+    val gitStatus = runGitCommand("status", "--porcelain")
+    val gitDirty = gitStatus != null && gitStatus.isNotEmpty()
+
+    val record = linkedMapOf<String, Any?>(
+        "run" to nextRun,
+        "name" to runName,
+        "timestamp" to OffsetDateTime.now().format(DateTimeFormatter.ISO_OFFSET_DATE_TIME),
+        "gitCommit" to gitCommit,
+        "gitBranch" to gitBranch,
+        "gitDirty" to gitDirty,
+        "jdkVersion" to first["jdkVersion"],
+        "jmhVersion" to first["jmhVersion"],
+        "forks" to first["forks"],
+        "warmupIterations" to first["warmupIterations"],
+        "measurementIterations" to first["measurementIterations"],
+        "benchmarks" to benchmarksMap,
+    )
+    if (runNotes != null) {
+      record["notes"] = runNotes
+    }
+
+    historyFile.appendText(JsonOutput.toJson(record) + "\n")
+    println("Recorded run #$nextRun (\"$runName\") with ${benchmarksMap.size} benchmarks -> ${historyFile.relativeTo(rootProject.projectDir)}")
+  }
+}
+
+tasks.register<JavaExec>("serveBenchmarks") {
+  group = "benchmarking"
+  description = "Serves the benchmarks/ dashboard locally (default port 8765, override with -Pport=8080)"
+  dependsOn("jmhClasses")
+  classpath = sourceSets["jmh"].runtimeClasspath
+  mainClass.set("com.techempower.openhttpheaders.bench.BenchmarkServerKt")
+  standardInput = System.`in`
+  val port = gradle.startParameter.projectProperties["port"] ?: "8765"
+  args = listOf(rootProject.file("benchmarks").absolutePath, port)
 }
