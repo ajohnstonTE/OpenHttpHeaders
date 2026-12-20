@@ -79,15 +79,184 @@ internal abstract class Grammar<T> {
 }
 
 internal class ProcessScope {
-  val transforms = mutableListOf<Transform>()
-  val groupKeysToIndexes = mutableMapOf<String, MutableList<Int>>()
-  val refIdsToIndexes = mutableMapOf<Int, MutableList<Int>>()
-  val indexesToValues = mutableMapOf<Int, GroupValue>()
+  var transforms: MutableList<Transform>? = null
+    private set
+
+  var groupKeys: Array<String?>? = null
+    private set
+  var groupIndexes: IntArray? = null
+    private set
+  var groupCount: Int = 0
+    private set
+
+  var refIds: IntArray? = null
+    private set
+  var refIndexes: IntArray? = null
+    private set
+  var refCount: Int = 0
+    private set
+
+  private var captureNodeIndexes: IntArray? = null
+  private var captureValues: Array<Any?>? = null
+  private var captureCount: Int = 0
+
+  private var transformedNodeIndexes: IntArray? = null
+  private var transformedTexts: Array<String?>? = null
+  private var transformedCount: Int = 0
+
+  fun addTransform(transform: Transform) {
+    var list = transforms
+    if (list == null) {
+      list = ArrayList(4)
+      transforms = list
+    }
+    list.add(transform)
+  }
+
+  fun addGroup(key: String, nodeIndex: Int) {
+    var keys = groupKeys
+    var indexes = groupIndexes
+    if (keys == null || indexes == null) {
+      keys = arrayOfNulls(4)
+      indexes = IntArray(4)
+      groupKeys = keys
+      groupIndexes = indexes
+    } else if (groupCount == keys.size) {
+      val newSize = keys.size * 2
+      keys = keys.copyOf(newSize)
+      indexes = indexes.copyOf(newSize)
+      groupKeys = keys
+      groupIndexes = indexes
+    }
+    keys[groupCount] = key
+    indexes[groupCount] = nodeIndex
+    groupCount++
+  }
+
+  fun addRef(refId: Int, nodeIndex: Int) {
+    var ids = refIds
+    var indexes = refIndexes
+    if (ids == null || indexes == null) {
+      ids = IntArray(4)
+      indexes = IntArray(4)
+      refIds = ids
+      refIndexes = indexes
+    } else if (refCount == ids.size) {
+      val newSize = ids.size * 2
+      ids = ids.copyOf(newSize)
+      indexes = indexes.copyOf(newSize)
+      refIds = ids
+      refIndexes = indexes
+    }
+    ids[refCount] = refId
+    indexes[refCount] = nodeIndex
+    refCount++
+  }
+
+  fun setCaptureValue(nodeIndex: Int, value: Any?) {
+    var indexes = captureNodeIndexes
+    var values = captureValues
+    if (indexes == null || values == null) {
+      indexes = IntArray(4)
+      values = arrayOfNulls(4)
+      captureNodeIndexes = indexes
+      captureValues = values
+    } else {
+      for (i in 0 until captureCount) {
+        if (indexes[i] == nodeIndex) {
+          values[i] = value
+          return
+        }
+      }
+      if (captureCount == indexes.size) {
+        val newSize = indexes.size * 2
+        indexes = indexes.copyOf(newSize)
+        values = values.copyOf(newSize)
+        captureNodeIndexes = indexes
+        captureValues = values
+      }
+    }
+    indexes[captureCount] = nodeIndex
+    values[captureCount] = value
+    captureCount++
+  }
+
+  fun getCaptureValue(nodeIndex: Int): Any? {
+    val indexes = captureNodeIndexes ?: return null
+    val values = captureValues ?: return null
+    for (i in 0 until captureCount) {
+      if (indexes[i] == nodeIndex) {
+        return values[i]
+      }
+    }
+    return null
+  }
+
+  fun setTransformedText(nodeIndex: Int, text: String) {
+    var indexes = transformedNodeIndexes
+    var texts = transformedTexts
+    if (indexes == null || texts == null) {
+      indexes = IntArray(4)
+      texts = arrayOfNulls(4)
+      transformedNodeIndexes = indexes
+      transformedTexts = texts
+    } else {
+      for (i in 0 until transformedCount) {
+        if (indexes[i] == nodeIndex) {
+          texts[i] = text
+          return
+        }
+      }
+      if (transformedCount == indexes.size) {
+        val newSize = indexes.size * 2
+        indexes = indexes.copyOf(newSize)
+        texts = texts.copyOf(newSize)
+        transformedNodeIndexes = indexes
+        transformedTexts = texts
+      }
+    }
+    indexes[transformedCount] = nodeIndex
+    texts[transformedCount] = text
+    transformedCount++
+  }
+
+  fun getTransformedText(nodeIndex: Int): String? {
+    val indexes = transformedNodeIndexes ?: return null
+    val texts = transformedTexts ?: return null
+    for (i in 0 until transformedCount) {
+      if (indexes[i] == nodeIndex) {
+        return texts[i]
+      }
+    }
+    return null
+  }
+
+  fun firstGroupIndex(group: String): Int {
+    val keys = groupKeys ?: return TokenizerState.NONE
+    val indexes = groupIndexes ?: return TokenizerState.NONE
+    for (i in 0 until groupCount) {
+      if (keys[i] == group) {
+        return indexes[i]
+      }
+    }
+    return TokenizerState.NONE
+  }
+
+  fun firstRefIndex(refId: Int): Int {
+    val ids = refIds ?: return TokenizerState.NONE
+    val indexes = refIndexes ?: return TokenizerState.NONE
+    for (i in 0 until refCount) {
+      if (ids[i] == refId) {
+        return indexes[i]
+      }
+    }
+    return TokenizerState.NONE
+  }
 }
 
 internal class DebugGrammar(
-    private val grammar: Grammar<*>,
-    private val function: () -> Unit
+    internal val grammar: Grammar<*>,
+    internal val function: () -> Unit
 ) : Grammar<String>() {
   override fun copy(): Grammar<String> = DebugGrammar(grammar, function)
   override fun match(
@@ -113,80 +282,146 @@ internal class DebugGrammar(
   }
 }
 
-internal class SingleCaptureContext<T>(
-    val value: T,
-    val parseParameters: Map<String, Any>,
+internal interface ScopeLookup {
+  fun getScopeText(): String
+  fun getGroupText(group: String): String?
+  fun <S> getGroupValue(group: String, grammarHint: Grammar<S>): S?
+  fun <S> getRefValue(grammar: Grammar<S>): S?
+  fun <S> getGroupValues(group: String, grammarHint: Grammar<S>): List<S>
+  fun <S> getRefValues(grammar: Grammar<S>): List<S>
+}
+
+internal class TreeScopeLookup(
+    private val nodeIndex: Int,
     private val tokenizer: Tokenizer,
     private val scope: ProcessScope
-) {
-  operator fun get(group: String): String? {
-    val index = scope.groupKeysToIndexes[group]?.first()
-    val text = if (index == null) null else {
-      val groupValue = scope.indexesToValues[index]
-      if (groupValue != null) {
-        groupValue.text
-      } else {
-        val rangeStartInclusive = tokenizer.state.getRangeStartInclusive(index)
-        val rangeEndExclusive = tokenizer.state.getRangeEndExclusive(index)
-        tokenizer.input.substring(rangeStartInclusive, rangeEndExclusive)
+) : ScopeLookup {
+  override fun getScopeText(): String {
+    val start = tokenizer.state.getRangeStartInclusive(nodeIndex)
+    val end = tokenizer.state.getRangeEndExclusive(nodeIndex)
+    return tokenizer.input.substring(start, end)
+  }
+
+  override fun getGroupText(group: String): String? {
+    val index = scope.firstGroupIndex(group)
+    if (index == TokenizerState.NONE) return null
+    return getTextForNode(index)
+  }
+
+  override fun <S> getGroupValue(group: String, grammarHint: Grammar<S>): S? {
+    val index = scope.firstGroupIndex(group)
+    if (index == TokenizerState.NONE) return null
+    return extractValue(index, grammarHint)
+  }
+
+  override fun <S> getRefValue(grammar: Grammar<S>): S? {
+    val index = scope.firstRefIndex(grammar.id)
+    if (index == TokenizerState.NONE) return null
+    return extractValue(index, grammar)
+  }
+
+  override fun <S> getGroupValues(group: String, grammarHint: Grammar<S>): List<S> {
+    val count = scope.groupCount
+    if (count == 0) return emptyList()
+    val keys = scope.groupKeys!!
+    val indexes = scope.groupIndexes!!
+    val results = ArrayList<S>(count)
+    for (i in 0 until count) {
+      if (keys[i] == group) {
+        val extracted = extractValue(indexes[i], grammarHint)
+        if (extracted != null) {
+          results.add(extracted)
+        }
       }
     }
-    return text
+    return results
   }
+
+  override fun <S> getRefValues(grammar: Grammar<S>): List<S> {
+    val count = scope.refCount
+    if (count == 0) return emptyList()
+    val ids = scope.refIds!!
+    val indexes = scope.refIndexes!!
+    val targetId = grammar.id
+    val results = ArrayList<S>(count)
+    for (i in 0 until count) {
+      if (ids[i] == targetId) {
+        val extracted = extractValue(indexes[i], grammar)
+        if (extracted != null) {
+          results.add(extracted)
+        }
+      }
+    }
+    return results
+  }
+
+  private fun getTextForNode(targetIndex: Int): String {
+    val transformed = scope.getTransformedText(targetIndex)
+    if (transformed != null) return transformed
+    val start = tokenizer.state.getRangeStartInclusive(targetIndex)
+    val end = tokenizer.state.getRangeEndExclusive(targetIndex)
+    return tokenizer.input.substring(start, end)
+  }
+
+  private fun <S> extractValue(
+      targetIndex: Int,
+      grammar: Grammar<S>
+  ): S? {
+    return if (grammar is CaptureGrammar<*, *>) {
+      @Suppress("UNCHECKED_CAST")
+      scope.getCaptureValue(targetIndex) as S?
+    } else {
+      @Suppress("UNCHECKED_CAST")
+      getTextForNode(targetIndex) as S
+    }
+  }
+}
+
+internal class SingleCaptureContext<T>(
+    private var cachedValue: T?,
+    private var _parseParameters: Map<String, Any>,
+    private val lookup: ScopeLookup
+) {
+  val parseParameters: Map<String, Any>
+    get() = _parseParameters
+
+  internal fun reset(cachedValue: T?, parseParameters: Map<String, Any>) {
+    this.cachedValue = cachedValue
+    this._parseParameters = parseParameters
+  }
+
+  val value: T
+    get() {
+      var v = cachedValue
+      if (v == null) {
+        @Suppress("UNCHECKED_CAST")
+        v = lookup.getScopeText() as T
+        cachedValue = v
+      }
+      @Suppress("UNCHECKED_CAST")
+      return v as T
+    }
+
+  operator fun get(group: String): String? = lookup.getGroupText(group)
 
   operator fun <S> get(
       group: String,
       grammarHint: Grammar<S>
-  ): S? {
-    return values(group, grammarHint).firstOrNull()
-  }
+  ): S? = lookup.getGroupValue(group, grammarHint)
 
-  operator fun <S> get(grammar: Grammar<S>): S? {
-    return values(grammar).firstOrNull()
-  }
+  operator fun <S> get(grammar: Grammar<S>): S? = lookup.getRefValue(grammar)
 
   fun <S> values(
       group: String,
       grammarHint: Grammar<S>
-  ): List<S> {
-    val indexes = scope.groupKeysToIndexes[group]
-    return if (indexes == null) {
-      listOf()
-    } else {
-      captureAll(indexes, grammarHint)
-    }
-  }
+  ): List<S> = lookup.getGroupValues(group, grammarHint)
 
   fun <S> values(
       grammar: Grammar<S>
-  ): List<S> {
-    val indexes = scope.refIdsToIndexes[grammar.id]
-    return if (indexes == null) {
-      listOf()
-    } else {
-      captureAll(indexes, grammar)
-    }
-  }
-
-  private fun <T> captureAll(
-      indexes: List<Int>,
-      grammar: Grammar<T>
-  ): List<T> {
-    return indexes
-        .mapNotNull { scope.indexesToValues[it] }
-        .mapNotNull {
-          if (grammar is CaptureGrammar<*, *>) {
-            @Suppress("UNCHECKED_CAST")
-            it.value as T
-          } else {
-            @Suppress("UNCHECKED_CAST")
-            it.text as T
-          }
-        }
-  }
+  ): List<S> = lookup.getRefValues(grammar)
 }
 
-internal class CharMatcherGrammar(private val charMatcher: CharMatcher) :
+internal class CharMatcherGrammar(internal val charMatcher: CharMatcher) :
     Grammar<String>() {
   constructor(value: Char) : this(charMatcher { char(value) })
 
@@ -196,8 +431,11 @@ internal class CharMatcherGrammar(private val charMatcher: CharMatcher) :
       previousSiblingIndex: Int,
       tokenizer: Tokenizer
   ): Int {
-    if (tokenizer.hasNext() && charMatcher.matches(tokenizer.peek())) {
-      tokenizer.advance()
+    val state = tokenizer.state
+    val pos = state.getInputIndex()
+    val input = tokenizer.input
+    if (pos < input.length && charMatcher.matches(input[pos])) {
+      state.setInputIndex(pos + 1)
       return TokenizerState.SKIP
     }
     return TokenizerState.NONE
@@ -214,8 +452,8 @@ internal class CharMatcherGrammar(private val charMatcher: CharMatcher) :
 }
 
 internal class StringGrammar(
-    private val value: String,
-    private val caseSensitive: Boolean
+    internal val value: String,
+    internal val caseSensitive: Boolean
 ) : Grammar<String>() {
 
   override fun copy(): Grammar<String> = StringGrammar(value, caseSensitive)
@@ -224,33 +462,34 @@ internal class StringGrammar(
       previousSiblingIndex: Int,
       tokenizer: Tokenizer
   ): Int {
-    if (tokenizer.state.isIndexPopulated(nodeIndex)) {
+    val state = tokenizer.state
+    if (state.isIndexPopulated(nodeIndex)) {
       // Either it matches the string or it doesn't.
       return TokenizerState.NONE
-    } else {
-      val newNodeIndex = tokenizer.state.reserve(
-          grammarId = id,
-          rangeStartInclusive = tokenizer.state.getInputIndex(),
-          previousSiblingIndex = previousSiblingIndex
-      )
-      for (char in value) {
-        if (!tokenizer.hasNext() || !char.equals(
-                tokenizer.peek(),
-                ignoreCase = !caseSensitive
-            )
-        ) {
-          return TokenizerState.NONE
-        }
-        tokenizer.advance()
-      }
-      tokenizer.state.update(
-          index = newNodeIndex,
-          grammarValue = TokenizerState.NONE,
-          rangeEndExclusive = tokenizer.state.getInputIndex(),
-          numberOfChildren = 0
-      )
-      return newNodeIndex
     }
+    val start = state.getInputIndex()
+    val len = value.length
+    val input = tokenizer.input
+    if (start + len > input.length) {
+      return TokenizerState.NONE
+    }
+    if (!input.regionMatches(start, value, 0, len, ignoreCase = !caseSensitive)) {
+      return TokenizerState.NONE
+    }
+    val end = start + len
+    state.setInputIndex(end)
+    val newNodeIndex = state.reserve(
+        grammarId = id,
+        rangeStartInclusive = start,
+        previousSiblingIndex = previousSiblingIndex
+    )
+    state.update(
+        index = newNodeIndex,
+        grammarValue = TokenizerState.NONE,
+        rangeEndExclusive = end,
+        numberOfChildren = 0
+    )
+    return newNodeIndex
   }
 
   override fun collect(
@@ -268,8 +507,8 @@ internal class StringGrammar(
 }
 
 internal class AndThenGrammar(
-    private val first: Grammar<*>,
-    private val second: Grammar<*>
+    internal val first: Grammar<*>,
+    internal val second: Grammar<*>
 ) : Grammar<String>() {
   private val interceptFirst = first is CharMatcherGrammar
   private val interceptSecond = second is CharMatcherGrammar
@@ -450,8 +689,8 @@ internal class AndThenGrammar(
 // if the second node fails then it can just immediately fail upwards without
 // rolling back.
 internal class OrGrammar(
-    private val a: Grammar<*>,
-    private val b: Grammar<*>
+    internal val a: Grammar<*>,
+    internal val b: Grammar<*>
 ) : Grammar<String>() {
   private val aIntercept = a is CharMatcherGrammar
   private val bIntercept = b is CharMatcherGrammar
@@ -585,7 +824,7 @@ internal class OrGrammar(
   }
 }
 
-internal class RefGrammar<T>(private val ref: Grammar<T>) : Grammar<T>() {
+internal class RefGrammar<T>(internal val ref: Grammar<T>) : Grammar<T>() {
   private val intercept = ref is CharMatcherGrammar
 
   override fun copy(): Grammar<T> = RefGrammar(ref)
@@ -629,27 +868,19 @@ internal class RefGrammar<T>(private val ref: Grammar<T>) : Grammar<T>() {
       nodeIndex: Int,
       tokenizer: Tokenizer
   ) {
-    scope.refIdsToIndexes.computeIfAbsent(ref.id) { mutableListOf() }
-    scope.refIdsToIndexes[ref.id]!! += nodeIndex
+    scope.addRef(ref.id, nodeIndex)
     ref.collect(
         scope = scope,
         nodeIndex = nodeIndex,
         tokenizer = tokenizer,
         parseParameters = parseParameters
     )
-    if (ref !is CaptureGrammar<*, *>) {
-      val startInclusive = tokenizer.state.getRangeStartInclusive(nodeIndex)
-      val endExclusive = tokenizer.state.getRangeEndExclusive(nodeIndex)
-      scope.indexesToValues[nodeIndex] = GroupValue(
-          originalRange = startInclusive until endExclusive
-      )
-    }
   }
 }
 
 internal class GroupGrammar<T>(
-    private val grouped: Grammar<T>,
-    private val group: String
+    internal val grouped: Grammar<T>,
+    internal val group: String
 ) : Grammar<T>() {
   private val intercept = grouped is CharMatcherGrammar
 
@@ -694,21 +925,13 @@ internal class GroupGrammar<T>(
       nodeIndex: Int,
       tokenizer: Tokenizer
   ) {
-    scope.groupKeysToIndexes.computeIfAbsent(group) { mutableListOf() }
-    scope.groupKeysToIndexes[group]!! += nodeIndex
+    scope.addGroup(group, nodeIndex)
     grouped.collect(
         scope = scope,
         nodeIndex = nodeIndex,
         tokenizer = tokenizer,
         parseParameters = parseParameters
     )
-    if (grouped !is CaptureGrammar<*, *>) {
-      val startInclusive = tokenizer.state.getRangeStartInclusive(nodeIndex)
-      val endExclusive = tokenizer.state.getRangeEndExclusive(nodeIndex)
-      scope.indexesToValues[nodeIndex] = GroupValue(
-          originalRange = startInclusive until endExclusive
-      )
-    }
   }
 }
 
@@ -720,34 +943,15 @@ internal abstract class ParsingGrammar<T> : Grammar<T>() {
 }
 
 internal class CaptureGrammar<S, T>(
-    private val grammar: Grammar<S>,
-    private val captureFunction: (SingleCaptureContext<String>) -> T
+    internal val grammar: Grammar<S>,
+    internal val captureFunction: (SingleCaptureContext<String>) -> T
 ) : ParsingGrammar<T>() {
+  private val compiled: CompiledGrammar<T> by lazy(LazyThreadSafetyMode.PUBLICATION) {
+    CompiledGrammar.compile(this)
+  }
 
   override fun parse(input: String, parseParameters: Map<String, Any>): T {
-    val tokenizer = Tokenizer(input)
-    val matchIndex = match(
-        tokenizer = tokenizer,
-        nodeIndex = TokenizerState.NONE,
-        previousSiblingIndex = TokenizerState.NONE
-    )
-    if (matchIndex == TokenizerState.NONE
-        || (tokenizer.state.getInputIndex() != input.length)
-    ) {
-      throw ProcessingException(
-          "Could not fully parse \"$input\"," +
-              " parsed up to position ${tokenizer.state.getInputIndex()}.",
-      )
-    }
-    val scope = ProcessScope()
-    collect(
-        scope = scope,
-        nodeIndex = matchIndex,
-        tokenizer = tokenizer,
-        parseParameters = parseParameters
-    )
-    @Suppress("UNCHECKED_CAST")
-    return scope.indexesToValues[matchIndex]!!.value as T
+    return compiled.parse(input, parseParameters)
   }
 
   override fun copy(): Grammar<T> = CaptureGrammar(grammar, captureFunction)
@@ -794,13 +998,12 @@ internal class CaptureGrammar<S, T>(
     }
   }
 
-  @Suppress("DuplicatedCode")
-  override fun collect(
+  private fun collectValue(
       parseParameters: Map<String, Any>,
-      scope: ProcessScope,
       nodeIndex: Int,
-      tokenizer: Tokenizer
-  ) {
+      tokenizer: Tokenizer,
+      parentScope: ProcessScope? = null
+  ): T {
     val newScope = ProcessScope()
     val childIndex = tokenizer.state.getNthChildIndex(nodeIndex, 0)
     grammar.collect(
@@ -809,31 +1012,48 @@ internal class CaptureGrammar<S, T>(
         nodeIndex = childIndex,
         tokenizer = tokenizer
     )
-    val scopeValue = tokenizer.getScopeValue(
-        nodeIndex = nodeIndex,
-        scope = newScope
-    )
-    val rangeStartInclusive = tokenizer.state.getRangeStartInclusive(nodeIndex)
-    val rangeEndExclusive = tokenizer.state.getRangeEndExclusive(nodeIndex)
-    scope.indexesToValues[nodeIndex] = GroupValue(
-        originalRange = rangeStartInclusive until rangeEndExclusive,
-        text = scopeValue,
-        value = captureFunction.invoke(
-            SingleCaptureContext(
-                // It matched so it definitely has a value
-                value = scopeValue,
-                parseParameters = parseParameters,
+    val cachedValue = if (newScope.transforms != null) {
+      val transformed = tokenizer.getScopeValue(
+          nodeIndex = nodeIndex,
+          scope = newScope
+      )
+      parentScope?.setTransformedText(nodeIndex, transformed)
+      transformed
+    } else {
+      null
+    }
+    return captureFunction.invoke(
+        SingleCaptureContext(
+            cachedValue = cachedValue,
+            _parseParameters = parseParameters,
+            lookup = TreeScopeLookup(
+                nodeIndex = nodeIndex,
                 tokenizer = tokenizer,
                 scope = newScope
             )
         )
     )
   }
+
+  override fun collect(
+      parseParameters: Map<String, Any>,
+      scope: ProcessScope,
+      nodeIndex: Int,
+      tokenizer: Tokenizer
+  ) {
+    val value = collectValue(
+        parseParameters = parseParameters,
+        nodeIndex = nodeIndex,
+        tokenizer = tokenizer,
+        parentScope = scope
+    )
+    scope.setCaptureValue(nodeIndex, value)
+  }
 }
 
 internal class TransformGrammar(
-    private val grammar: Grammar<*>,
-    private val transformFunction: (SingleCaptureContext<String>) -> String
+    internal val grammar: Grammar<*>,
+    internal val transformFunction: (SingleCaptureContext<String>) -> String
 ) : Grammar<String>() {
   override fun copy(): Grammar<String> =
       TransformGrammar(grammar, transformFunction)
@@ -864,12 +1084,14 @@ internal class TransformGrammar(
           previousSiblingIndex = TokenizerState.NONE,
           tokenizer = tokenizer
       )
-      tokenizer.state.update(
-          index = newOrOldNodeIndex,
-          grammarValue = TokenizerState.NONE,
-          rangeEndExclusive = tokenizer.state.getInputIndex(),
-          numberOfChildren = 1
-      )
+      if (childIndex != TokenizerState.NONE) {
+        tokenizer.state.update(
+            index = newOrOldNodeIndex,
+            grammarValue = TokenizerState.NONE,
+            rangeEndExclusive = tokenizer.state.getInputIndex(),
+            numberOfChildren = 1
+        )
+      }
     }
     return if (childIndex != TokenizerState.NONE) {
       newOrOldNodeIndex
@@ -878,7 +1100,6 @@ internal class TransformGrammar(
     }
   }
 
-  @Suppress("DuplicatedCode")
   override fun collect(
       parseParameters: Map<String, Any>,
       scope: ProcessScope,
@@ -893,39 +1114,43 @@ internal class TransformGrammar(
         nodeIndex = childIndex,
         tokenizer = tokenizer
     )
-    val scopeValue = tokenizer.getScopeValue(
-        nodeIndex = nodeIndex,
-        scope = newScope
-    )
+    val cachedValue = if (newScope.transforms != null) {
+      tokenizer.getScopeValue(
+          nodeIndex = nodeIndex,
+          scope = newScope
+      )
+    } else {
+      null
+    }
     val rangeStartInclusive = tokenizer.state.getRangeStartInclusive(nodeIndex)
     val rangeEndExclusive = tokenizer.state.getRangeEndExclusive(nodeIndex)
     val transformedText = transformFunction.invoke(
         SingleCaptureContext(
-            // It matched so it definitely has a value
-            value = scopeValue,
-            parseParameters = parseParameters,
-            tokenizer = tokenizer,
-            scope = newScope
+            cachedValue = cachedValue,
+            _parseParameters = parseParameters,
+            lookup = TreeScopeLookup(
+                nodeIndex = nodeIndex,
+                tokenizer = tokenizer,
+                scope = newScope
+            )
         )
     )
-    scope.indexesToValues[nodeIndex] = GroupValue(
-        originalRange = rangeStartInclusive until rangeEndExclusive,
-        text = scopeValue,
-        value = transformedText
-    )
-    scope.transforms += Transform(
-        startInclusive = rangeStartInclusive,
-        endExclusive = rangeEndExclusive,
-        value = transformedText
+    scope.addTransform(
+        Transform(
+            startInclusive = rangeStartInclusive,
+            endExclusive = rangeEndExclusive,
+            value = transformedText
+        )
     )
   }
 }
 
 internal class XOrMoreGrammar<T>(
-    private val grammar: Grammar<T>,
-    private val lowerLimit: Int
+    internal val grammar: Grammar<T>,
+    internal val lowerLimit: Int
 ) : Grammar<T>() {
-  private val intercept = grammar is CharMatcherGrammar
+  private val charMatcher: CharMatcher? = (grammar as? CharMatcherGrammar)?.charMatcher
+  private val intercept = charMatcher != null
 
   override fun copy(): Grammar<T> = XOrMoreGrammar(grammar, lowerLimit)
 
@@ -953,8 +1178,8 @@ internal class XOrMoreGrammar<T>(
       nodeIndex: Int,
       tokenizer: Tokenizer
   ) {
-    val value = tokenizer.state.getGrammarValue(nodeIndex)
     if (!intercept) {
+      val value = tokenizer.state.getGrammarValue(nodeIndex)
       for (i in 0 until value) {
         val childIndex = tokenizer.state.getNthChildIndex(nodeIndex, i)
         grammar.collect(
@@ -971,9 +1196,10 @@ internal class XOrMoreGrammar<T>(
       nodeIndex: Int,
       tokenizer: Tokenizer
   ): Int {
-    var value = tokenizer.state.getGrammarValue(nodeIndex)
-    var numberOfChildren = tokenizer.state.getNumberOfChildren(nodeIndex)
-    var rangeEndExclusive = tokenizer.state.getRangeEndExclusive(nodeIndex)
+    val state = tokenizer.state
+    var value = state.getGrammarValue(nodeIndex)
+    var numberOfChildren = state.getNumberOfChildren(nodeIndex)
+    var rangeEndExclusive = state.getRangeEndExclusive(nodeIndex)
     if (value == 0) {
       // It's possible to match 0 times, so this must be accounted for
       return TokenizerState.NONE
@@ -981,9 +1207,9 @@ internal class XOrMoreGrammar<T>(
     // This will only happen if the child nodes should not be skipped
     if (numberOfChildren == value) {
       val lastChildIndex =
-          tokenizer.state.getNthChildIndex(nodeIndex, value - 1)
+          state.getNthChildIndex(nodeIndex, value - 1)
       val secondToLastChildIndex =
-          if (value >= 2) tokenizer.state.getNthChildIndex(
+          if (value >= 2) state.getNthChildIndex(
               nodeIndex,
               value - 2
           ) else TokenizerState.NONE
@@ -995,33 +1221,36 @@ internal class XOrMoreGrammar<T>(
       if (newMatchIndex == TokenizerState.NONE) {
         // Already on the last match. No need to restore, the parent can handle
         // that.
-        if (value == 1) {
+        if (value <= lowerLimit) {
           return TokenizerState.NONE
         }
         val newInputIndex =
-            tokenizer.state.getRangeStartInclusive(lastChildIndex)
-        tokenizer.state.restore(newInputIndex, lastChildIndex)
+            state.getRangeStartInclusive(lastChildIndex)
+        state.restore(newInputIndex, lastChildIndex)
         numberOfChildren -= 1
         rangeEndExclusive = newInputIndex
       } else {
         if (newMatchIndex == TokenizerState.SKIP) {
           rangeEndExclusive =
-              tokenizer.state.getRangeEndExclusive(lastChildIndex)
+              state.getRangeEndExclusive(lastChildIndex)
         }
       }
     } else {
       // Assumed to be a CharMatcherGrammar, so it would only have matched a
       // single character
+      if (value <= lowerLimit) {
+        return TokenizerState.NONE
+      }
       rangeEndExclusive -= 1
     }
     value -= 1
-    tokenizer.state.update(
+    state.update(
         index = nodeIndex,
         grammarValue = value,
         rangeEndExclusive = rangeEndExclusive,
         numberOfChildren = numberOfChildren
     )
-    tokenizer.state.setInputIndex(rangeEndExclusive)
+    state.setInputIndex(rangeEndExclusive)
     return nodeIndex
   }
 
@@ -1029,9 +1258,38 @@ internal class XOrMoreGrammar<T>(
       previousSiblingIndex: Int,
       tokenizer: Tokenizer
   ): Int {
-    val newNodeIndex = tokenizer.state.reserve(
+    val state = tokenizer.state
+    val matcher = charMatcher
+    if (matcher != null) {
+      val input = tokenizer.input
+      val start = state.getInputIndex()
+      val length = input.length
+      var pos = start
+      while (pos < length && matcher.matches(input[pos])) {
+        pos++
+      }
+      val count = pos - start
+      if (count < lowerLimit) {
+        return TokenizerState.NONE
+      }
+      val newNodeIndex = state.reserve(
+          grammarId = id,
+          rangeStartInclusive = start,
+          previousSiblingIndex = previousSiblingIndex
+      )
+      state.update(
+          index = newNodeIndex,
+          grammarValue = count,
+          rangeEndExclusive = pos,
+          numberOfChildren = 0
+      )
+      state.setInputIndex(pos)
+      return newNodeIndex
+    }
+
+    val newNodeIndex = state.reserve(
         grammarId = id,
-        rangeStartInclusive = tokenizer.state.getInputIndex(),
+        rangeStartInclusive = state.getInputIndex(),
         previousSiblingIndex = previousSiblingIndex
     )
     var savePoint = tokenizer.save()
@@ -1050,7 +1308,7 @@ internal class XOrMoreGrammar<T>(
         // count as children.
         if (childIndex != TokenizerState.SKIP) {
           if (previousChildIndex != TokenizerState.NONE) {
-            tokenizer.state.setNextSiblingIndex(previousChildIndex, childIndex)
+            state.setNextSiblingIndex(previousChildIndex, childIndex)
           }
           numberOfChildren += 1
         }
@@ -1061,10 +1319,10 @@ internal class XOrMoreGrammar<T>(
       }
     } while (childIndex != TokenizerState.NONE)
     return if (value >= lowerLimit) {
-      tokenizer.state.update(
+      state.update(
           index = newNodeIndex,
           grammarValue = value,
-          rangeEndExclusive = tokenizer.state.getInputIndex(),
+          rangeEndExclusive = state.getInputIndex(),
           numberOfChildren = numberOfChildren
       )
       // If enough matches were found, let the parent know where the child
@@ -1079,10 +1337,13 @@ internal class XOrMoreGrammar<T>(
 }
 
 internal class RangeGrammar<T>(
-    private val grammar: Grammar<T>,
-    private val range: IntRange
+    internal val grammar: Grammar<T>,
+    internal val range: IntRange
 ) : Grammar<T>() {
-  private val intercept = grammar is CharMatcherGrammar
+  private val charMatcher: CharMatcher? = (grammar as? CharMatcherGrammar)?.charMatcher
+  private val intercept = charMatcher != null
+  private val minCount = range.first
+  private val maxCount = range.last
 
   override fun copy(): Grammar<T> = RangeGrammar(grammar, range)
   override fun match(
@@ -1127,9 +1388,10 @@ internal class RangeGrammar<T>(
       nodeIndex: Int,
       tokenizer: Tokenizer
   ): Int {
-    var value = tokenizer.state.getGrammarValue(nodeIndex)
-    var numberOfChildren = tokenizer.state.getNumberOfChildren(nodeIndex)
-    var rangeEndExclusive = tokenizer.state.getRangeEndExclusive(nodeIndex)
+    val state = tokenizer.state
+    var value = state.getGrammarValue(nodeIndex)
+    var numberOfChildren = state.getNumberOfChildren(nodeIndex)
+    var rangeEndExclusive = state.getRangeEndExclusive(nodeIndex)
     if (value == 0) {
       // It's possible to match 0 times, so this must be accounted for
       return TokenizerState.NONE
@@ -1137,9 +1399,9 @@ internal class RangeGrammar<T>(
     // This will only happen if the child nodes should not be skipped
     if (numberOfChildren == value) {
       val lastChildIndex =
-          tokenizer.state.getNthChildIndex(nodeIndex, value - 1)
+          state.getNthChildIndex(nodeIndex, value - 1)
       val secondToLastChildIndex =
-          if (value >= 2) tokenizer.state.getNthChildIndex(
+          if (value >= 2) state.getNthChildIndex(
               nodeIndex,
               value - 2
           ) else TokenizerState.NONE
@@ -1151,33 +1413,36 @@ internal class RangeGrammar<T>(
       if (newMatchIndex == TokenizerState.NONE) {
         // Already on the last allowable match. No need to restore, the parent
         // can handle that.
-        if (value == range.first) {
+        if (value <= minCount) {
           return TokenizerState.NONE
         }
         val newInputIndex =
-            tokenizer.state.getRangeStartInclusive(lastChildIndex)
-        tokenizer.state.restore(newInputIndex, lastChildIndex)
+            state.getRangeStartInclusive(lastChildIndex)
+        state.restore(newInputIndex, lastChildIndex)
         numberOfChildren -= 1
         rangeEndExclusive = newInputIndex
       } else {
         if (newMatchIndex == TokenizerState.SKIP) {
           rangeEndExclusive =
-              tokenizer.state.getRangeEndExclusive(lastChildIndex)
+              state.getRangeEndExclusive(lastChildIndex)
         }
       }
     } else {
       // Assumed to be a CharMatcherGrammar, so it would only have matched a
       // single character
+      if (value <= minCount) {
+        return TokenizerState.NONE
+      }
       rangeEndExclusive -= 1
     }
     value -= 1
-    tokenizer.state.update(
+    state.update(
         index = nodeIndex,
         grammarValue = value,
         rangeEndExclusive = rangeEndExclusive,
         numberOfChildren = numberOfChildren
     )
-    tokenizer.state.setInputIndex(rangeEndExclusive)
+    state.setInputIndex(rangeEndExclusive)
     return nodeIndex
   }
 
@@ -1188,9 +1453,38 @@ internal class RangeGrammar<T>(
       previousSiblingIndex: Int,
       tokenizer: Tokenizer
   ): Int {
-    val newNodeIndex = tokenizer.state.reserve(
+    val state = tokenizer.state
+    val matcher = charMatcher
+    if (matcher != null) {
+      val input = tokenizer.input
+      val start = state.getInputIndex()
+      val limit = (start + maxCount).coerceAtMost(input.length)
+      var pos = start
+      while (pos < limit && matcher.matches(input[pos])) {
+        pos++
+      }
+      val count = pos - start
+      if (count < minCount) {
+        return TokenizerState.NONE
+      }
+      val newNodeIndex = state.reserve(
+          grammarId = id,
+          rangeStartInclusive = start,
+          previousSiblingIndex = previousSiblingIndex
+      )
+      state.update(
+          index = newNodeIndex,
+          grammarValue = count,
+          rangeEndExclusive = pos,
+          numberOfChildren = 0
+      )
+      state.setInputIndex(pos)
+      return newNodeIndex
+    }
+
+    val newNodeIndex = state.reserve(
         grammarId = id,
-        rangeStartInclusive = tokenizer.state.getInputIndex(),
+        rangeStartInclusive = state.getInputIndex(),
         previousSiblingIndex = previousSiblingIndex
     )
     var savePoint = tokenizer.save()
@@ -1209,7 +1503,7 @@ internal class RangeGrammar<T>(
         // count as children.
         if (childIndex != TokenizerState.SKIP) {
           if (previousChildIndex != TokenizerState.NONE) {
-            tokenizer.state.setNextSiblingIndex(previousChildIndex, childIndex)
+            state.setNextSiblingIndex(previousChildIndex, childIndex)
           }
           numberOfChildren += 1
         }
@@ -1218,12 +1512,12 @@ internal class RangeGrammar<T>(
       } else {
         tokenizer.restore(savePoint)
       }
-    } while (childIndex != TokenizerState.NONE && value < range.last)
-    return if (value >= range.first) {
-      tokenizer.state.update(
+    } while (childIndex != TokenizerState.NONE && value < maxCount)
+    return if (value >= minCount) {
+      state.update(
           index = newNodeIndex,
           grammarValue = value,
-          rangeEndExclusive = tokenizer.state.getInputIndex(),
+          rangeEndExclusive = state.getInputIndex(),
           numberOfChildren = numberOfChildren
       )
       // If enough matches were found, let the parent know where the child
@@ -1238,13 +1532,26 @@ internal class RangeGrammar<T>(
 }
 
 internal class OrCountGrammar<T>(
-    private val grammar: Grammar<T>,
-    private val options: Set<Int>
+    internal val grammar: Grammar<T>,
+    internal val options: Set<Int>
 ) : Grammar<T>() {
-  private val intercept = grammar is CharMatcherGrammar
+  private val charMatcher: CharMatcher? = (grammar as? CharMatcherGrammar)?.charMatcher
+  private val intercept = charMatcher != null
 
   private val max = options.max()
   private val min = options.min()
+  private val allowedCounts: BooleanArray? = if (max in 0..1024) {
+    BooleanArray(max + 1) { it in options }
+  } else null
+
+  private fun isAllowed(count: Int): Boolean {
+    val table = allowedCounts
+    return if (table != null) {
+      count in 0..max && table[count]
+    } else {
+      options.contains(count)
+    }
+  }
 
   override fun copy(): Grammar<T> = OrCountGrammar(grammar, options)
 
@@ -1290,9 +1597,10 @@ internal class OrCountGrammar<T>(
       nodeIndex: Int,
       tokenizer: Tokenizer
   ): Int {
-    var value = tokenizer.state.getGrammarValue(nodeIndex)
-    var numberOfChildren = tokenizer.state.getNumberOfChildren(nodeIndex)
-    var rangeEndExclusive = tokenizer.state.getRangeEndExclusive(nodeIndex)
+    val state = tokenizer.state
+    var value = state.getGrammarValue(nodeIndex)
+    var numberOfChildren = state.getNumberOfChildren(nodeIndex)
+    var rangeEndExclusive = state.getRangeEndExclusive(nodeIndex)
     if (value == 0) {
       // It's possible to match 0 times, so this must be accounted for
       return TokenizerState.NONE
@@ -1301,9 +1609,9 @@ internal class OrCountGrammar<T>(
       // This will only happen if the child nodes should not be skipped
       if (numberOfChildren == value) {
         val lastChildIndex =
-            tokenizer.state.getNthChildIndex(nodeIndex, value - 1)
+            state.getNthChildIndex(nodeIndex, value - 1)
         val secondToLastChildIndex =
-            if (value >= 2) tokenizer.state.getNthChildIndex(
+            if (value >= 2) state.getNthChildIndex(
                 nodeIndex,
                 value - 2
             ) else TokenizerState.NONE
@@ -1315,34 +1623,37 @@ internal class OrCountGrammar<T>(
         if (newMatchIndex == TokenizerState.NONE) {
           // Already on the last allowable match. No need to restore, the parent
           // can handle that.
-          if (value == min) {
+          if (value <= min) {
             return TokenizerState.NONE
           }
           val newInputIndex =
-              tokenizer.state.getRangeStartInclusive(lastChildIndex)
-          tokenizer.state.restore(newInputIndex, lastChildIndex)
+              state.getRangeStartInclusive(lastChildIndex)
+          state.restore(newInputIndex, lastChildIndex)
           numberOfChildren -= 1
           rangeEndExclusive = newInputIndex
         } else {
           if (newMatchIndex == TokenizerState.SKIP) {
             rangeEndExclusive =
-                tokenizer.state.getRangeEndExclusive(lastChildIndex)
+                state.getRangeEndExclusive(lastChildIndex)
           }
         }
       } else {
         // Assumed to be a CharMatcherGrammar, so it would only have matched a
         // single character
+        if (value <= min) {
+          return TokenizerState.NONE
+        }
         rangeEndExclusive -= 1
       }
       value -= 1
-    } while (!options.contains(value))
-    tokenizer.state.update(
+    } while (!isAllowed(value))
+    state.update(
         index = nodeIndex,
         grammarValue = value,
         rangeEndExclusive = rangeEndExclusive,
         numberOfChildren = numberOfChildren
     )
-    tokenizer.state.setInputIndex(rangeEndExclusive)
+    state.setInputIndex(rangeEndExclusive)
     return nodeIndex
   }
 
@@ -1351,9 +1662,43 @@ internal class OrCountGrammar<T>(
       previousSiblingIndex: Int,
       tokenizer: Tokenizer
   ): Int {
-    val newNodeIndex = tokenizer.state.reserve(
+    val state = tokenizer.state
+    val matcher = charMatcher
+    if (matcher != null) {
+      val input = tokenizer.input
+      val start = state.getInputIndex()
+      val limit = (start + max).coerceAtMost(input.length)
+      var pos = start
+      var bestCount = if (isAllowed(0)) 0 else -1
+      while (pos < limit && matcher.matches(input[pos])) {
+        pos++
+        val count = pos - start
+        if (isAllowed(count)) {
+          bestCount = count
+        }
+      }
+      if (bestCount < 0) {
+        return TokenizerState.NONE
+      }
+      val end = start + bestCount
+      val newNodeIndex = state.reserve(
+          grammarId = id,
+          rangeStartInclusive = start,
+          previousSiblingIndex = previousSiblingIndex
+      )
+      state.update(
+          index = newNodeIndex,
+          grammarValue = bestCount,
+          rangeEndExclusive = end,
+          numberOfChildren = 0
+      )
+      state.setInputIndex(end)
+      return newNodeIndex
+    }
+
+    val newNodeIndex = state.reserve(
         grammarId = id,
-        rangeStartInclusive = tokenizer.state.getInputIndex(),
+        rangeStartInclusive = state.getInputIndex(),
         previousSiblingIndex = previousSiblingIndex
     )
     var savePoint = tokenizer.save()
@@ -1374,12 +1719,12 @@ internal class OrCountGrammar<T>(
         // count as children.
         if (childIndex != TokenizerState.SKIP) {
           if (previousChildIndex != TokenizerState.NONE) {
-            tokenizer.state.setNextSiblingIndex(previousChildIndex, childIndex)
+            state.setNextSiblingIndex(previousChildIndex, childIndex)
           }
           internalNumberOfChildren += 1
         }
         previousChildIndex = childIndex
-        if (options.contains(internalValue)) {
+        if (isAllowed(internalValue)) {
           savePoint = tokenizer.save()
           value = internalValue
           numberOfChildren = internalNumberOfChildren
@@ -1389,10 +1734,10 @@ internal class OrCountGrammar<T>(
       }
     } while (childIndex != TokenizerState.NONE && value < max)
     return if (value >= min) {
-      tokenizer.state.update(
+      state.update(
           index = newNodeIndex,
           grammarValue = value,
-          rangeEndExclusive = tokenizer.state.getInputIndex(),
+          rangeEndExclusive = state.getInputIndex(),
           numberOfChildren = numberOfChildren
       )
       // If enough matches were found, let the parent know where the child

@@ -64,11 +64,18 @@ internal interface TokenizerState {
   }
 }
 
-internal class TokenizerStateImpl : TokenizerState {
+internal class TokenizerStateImpl(
+    initialCapacity: Int = DEFAULT_INITIAL_CAPACITY
+) : TokenizerState {
 
   // Current tokenizer index
   private var inputIndex = 0
-  private val ints = IntList()
+  private val ints = IntList(initialCapacity)
+
+  fun reset() {
+    inputIndex = 0
+    ints.truncate(0)
+  }
 
   override fun reserve(
       grammarId: Int,
@@ -76,13 +83,15 @@ internal class TokenizerStateImpl : TokenizerState {
       previousSiblingIndex: Int
   ): Int {
     val index = ints.size / BLOCK_SIZE
-    ints += grammarId
-    ints += TokenizerState.NONE // grammarValue
-    ints += rangeStartInclusive // rangeStartInclusive
-    ints += TokenizerState.NONE // rangeEndExclusive
-    ints += 0 // numberOfChildren
-    ints += previousSiblingIndex // previousSiblingIndex
-    ints += TokenizerState.NONE // nextSiblingIndex
+    ints.addBlock7(
+        grammarId,
+        TokenizerState.NONE, // grammarValue
+        rangeStartInclusive, // rangeStartInclusive
+        TokenizerState.NONE, // rangeEndExclusive
+        0, // numberOfChildren
+        previousSiblingIndex, // previousSiblingIndex
+        TokenizerState.NONE // nextSiblingIndex
+    )
     return index
   }
 
@@ -93,9 +102,15 @@ internal class TokenizerStateImpl : TokenizerState {
       numberOfChildren: Int,
   ) {
     val offsetIndex = offsetIndex(index)
-    ints[offsetIndex + 1] = grammarValue
-    ints[offsetIndex + 3] = rangeEndExclusive
-    ints[offsetIndex + 4] = numberOfChildren
+    if (offsetIndex + 4 >= ints.size) {
+      throw IndexOutOfBoundsException(offsetIndex + 4)
+    }
+    ints.setBlockUpdate(
+        offset = offsetIndex,
+        grammarValue = grammarValue,
+        rangeEndExclusive = rangeEndExclusive,
+        numberOfChildren = numberOfChildren
+    )
   }
 
   override fun setInputIndex(index: Int) {
@@ -182,5 +197,6 @@ internal class TokenizerStateImpl : TokenizerState {
   companion object {
     // Must be equal to the number of properties set in `add(...)`
     private const val BLOCK_SIZE = 7
+    private const val DEFAULT_INITIAL_CAPACITY = 14
   }
 }

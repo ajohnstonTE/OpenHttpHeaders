@@ -87,7 +87,39 @@ private interface Collapsible {
 
 internal class NodeCharMatcher(private val children: List<Child>) :
   CharMatcher, Collapsible {
+  private val asciiLow: Long
+  private val asciiHigh: Long
+
+  init {
+    var low = 0L
+    var high = 0L
+    for (code in 0 until 64) {
+      if (matchesChildren(code.toChar())) {
+        low = low or (1L shl code)
+      }
+    }
+    for (code in 64 until 128) {
+      if (matchesChildren(code.toChar())) {
+        high = high or (1L shl (code - 64))
+      }
+    }
+    asciiLow = low
+    asciiHigh = high
+  }
+
   override fun matches(char: Char): Boolean {
+    val code = char.code
+    if (code < 128) {
+      return if (code < 64) {
+        (asciiLow and (1L shl code)) != 0L
+      } else {
+        (asciiHigh and (1L shl (code - 64))) != 0L
+      }
+    }
+    return matchesChildren(char)
+  }
+
+  private fun matchesChildren(char: Char): Boolean {
     var matches = false
     for (child in children) {
       val charMatcher = child.charMatcher
@@ -267,9 +299,12 @@ private class CharMatcherCollapseState {
 internal class RangeCharMatcher(
   private val range: CharRange) : CharMatcher,
   Collapsible {
+  private val startCode = range.first.code
+  private val endCode = range.last.code
 
   override fun matches(char: Char): Boolean {
-    return char in range
+    val code = char.code
+    return code >= startCode && code <= endCode
   }
 
   override fun collapse() = SetCharMatcher(range.toSet())
@@ -304,16 +339,59 @@ private class NoneCharMatcher : CharMatcher {
 }
 
 internal class SetCharMatcher(val chars: Set<Char>) : CharMatcher {
+  internal val asciiLow: Long
+  internal val asciiHigh: Long
+  private val nonAscii: Set<Char>?
+  internal val isPureAscii: Boolean get() = nonAscii == null
+  internal val singleChar: Char? = if (chars.size == 1) chars.first() else null
+
+  init {
+    var low = 0L
+    var high = 0L
+    var extra: MutableSet<Char>? = null
+    for (char in chars) {
+      val code = char.code
+      if (code < 64) {
+        low = low or (1L shl code)
+      } else if (code < 128) {
+        high = high or (1L shl (code - 64))
+      } else {
+        if (extra == null) {
+          extra = HashSet()
+        }
+        extra.add(char)
+      }
+    }
+    asciiLow = low
+    asciiHigh = high
+    nonAscii = extra
+  }
 
   constructor(str: String) : this(str.toCharArray().toSet())
 
-  override fun matches(char: Char) = chars.contains(char)
+  override fun matches(char: Char): Boolean {
+    val code = char.code
+    if (code < 128) {
+      return if (code < 64) {
+        (asciiLow and (1L shl code)) != 0L
+      } else {
+        (asciiHigh and (1L shl (code - 64))) != 0L
+      }
+    }
+    return nonAscii != null && nonAscii.contains(char)
+  }
 }
 
 internal fun charMatcher(init: CharMatcherDsl.() -> Unit) =
   CharMatcherDslImpl()
     .also(init)
     .toCharMatcher()
+
+internal fun CharMatcher.singleCharOrNull(): Char? = when (this) {
+  is SetCharMatcher -> singleChar
+  is SingleCharMatcher -> char
+  else -> null
+}
 
 private fun collapse(charMatcher: CharMatcher): CharMatcher =
   if (charMatcher is Collapsible && charMatcher.shouldCollapse()) {

@@ -2,9 +2,9 @@ package com.techempower.openhttpheaders.parse
 
 // Partially inspired by Guava: https://github.com/google/guava/blob/master/guava/src/com/google/common/net/MediaType.java#L1089
 internal class Tokenizer(
-    val input: String
+    val input: String,
+    val state: TokenizerState = TokenizerStateImpl()
 ) {
-  val state: TokenizerState = TokenizerStateImpl()
 
   fun hasNext(): Boolean = input.length > state.getInputIndex()
 
@@ -24,56 +24,96 @@ internal class Tokenizer(
       nodeIndex: Int,
       scope: ProcessScope
   ): String {
-    // TODO CURRENT: Optimize later
-    val stringBuilder = StringBuilder()
     val originalStartInclusive = state.getRangeStartInclusive(nodeIndex)
     val originalEndExclusive = state.getRangeEndExclusive(nodeIndex)
-    var index = originalStartInclusive
-    val transformResults = mutableListOf<TransformResult>()
-    scope.transforms.forEach {
-      if (index != it.startInclusive) {
-        stringBuilder.append(input.substring(index, it.startInclusive))
-      }
+    val transforms = scope.transforms
+    if (transforms == null || transforms.isEmpty()) {
+      return input.substring(originalStartInclusive, originalEndExclusive)
+    }
 
-      // TODO CURRENT: There's no need for TransformResult anymore, just use
-      //  Transform, with new properties
-      val transformed = it.value
-      transformResults.add(
-          TransformResult(
-              it.startInclusive until it.endExclusive,
-              transformed.length
-          )
-      )
-      stringBuilder.append(transformed)
-      index = it.endExclusive
+    val stringBuilder = StringBuilder(originalEndExclusive - originalStartInclusive)
+    var index = originalStartInclusive
+    val transformCount = transforms.size
+    for (i in 0 until transformCount) {
+      val transform = transforms[i]
+      if (index != transform.startInclusive) {
+        stringBuilder.append(input, index, transform.startInclusive)
+      }
+      stringBuilder.append(transform.value)
+      index = transform.endExclusive
     }
     if (index != originalEndExclusive) {
-      stringBuilder.append(input.substring(index, originalEndExclusive))
+      stringBuilder.append(input, index, originalEndExclusive)
     }
     val value = stringBuilder.toString()
-    // Go through all groups and refs and update their start/end indexes to
-    // reflect the transforms.
-    (scope.indexesToValues.values)
-        .forEach {
-          groupValue ->
-            var startInclusive: Int =
-                groupValue.originalRange.first - originalStartInclusive
-            var endExclusive: Int =
-                groupValue.originalRange.last + 1 - originalStartInclusive
 
-            transformResults.forEach { transformResult ->
-              if (transformResult.transformRange.last < groupValue.originalRange.first) {
-                startInclusive += transformResult.offset
-                endExclusive += transformResult.offset
-              } else if (transformResult.transformRange.last <= groupValue.originalRange.last) {
-                endExclusive += transformResult.offset
-              }
-            }
-
-            groupValue.effectiveRange = startInclusive until endExclusive
-            groupValue.text = value.substring(groupValue.effectiveRange!!)
-          }
+    // Update effective transformed text for all groups and refs in this scope.
+    val groupCount = scope.groupCount
+    if (groupCount > 0) {
+      val groupIndexes = scope.groupIndexes!!
+      for (i in 0 until groupCount) {
+        applyTransformsToNode(groupIndexes[i], originalStartInclusive, transforms, value, scope)
+      }
+    }
+    val refCount = scope.refCount
+    if (refCount > 0) {
+      val refIndexes = scope.refIndexes!!
+      for (i in 0 until refCount) {
+        applyTransformsToNode(refIndexes[i], originalStartInclusive, transforms, value, scope)
+      }
+    }
     return value
+  }
+
+  private fun applyTransformsToNode(
+      targetNodeIndex: Int,
+      originalStartInclusive: Int,
+      transforms: List<Transform>,
+      transformedScopeValue: String,
+      scope: ProcessScope
+  ) {
+    val origStart = state.getRangeStartInclusive(targetNodeIndex)
+    val origEnd = state.getRangeEndExclusive(targetNodeIndex)
+    var startInclusive = origStart - originalStartInclusive
+    var endExclusive = origEnd - originalStartInclusive
+    val origLast = origEnd - 1
+    for (i in 0 until transforms.size) {
+      val transform = transforms[i]
+      val transformLast = transform.endExclusive - 1
+      if (transformLast < origStart) {
+        startInclusive += transform.offset
+        endExclusive += transform.offset
+      } else if (transformLast <= origLast) {
+        endExclusive += transform.offset
+      }
+    }
+    scope.setTransformedText(
+        targetNodeIndex,
+        transformedScopeValue.substring(startInclusive, endExclusive)
+    )
+  }
+
+  companion object {
+    internal val reusableState = ThreadLocal.withInitial { ReusableStateSlot() }
+
+    internal inline fun <R> withPooled(input: String, block: (Tokenizer) -> R): R {
+      val slot = reusableState.get()
+      if (!slot.inUse) {
+        slot.inUse = true
+        slot.state.reset()
+        try {
+          return block(Tokenizer(input, slot.state))
+        } finally {
+          slot.inUse = false
+        }
+      }
+      return block(Tokenizer(input))
+    }
+
+    internal class ReusableStateSlot {
+      val state = TokenizerStateImpl(initialCapacity = 512)
+      var inUse = false
+    }
   }
 }
 
@@ -81,18 +121,6 @@ internal class Transform(
     val startInclusive: Int,
     val endExclusive: Int,
     val value: String
-)
-
-private class TransformResult(
-    val transformRange: IntRange,
-    newLength: Int
 ) {
-  val offset = newLength - ((transformRange.last + 1) - transformRange.first)
+  val offset: Int = value.length - (endExclusive - startInclusive)
 }
-
-internal class GroupValue(
-    val originalRange: IntRange,
-    var effectiveRange: IntRange? = null,
-    var text: String? = null,
-    var value: Any? = null,
-)

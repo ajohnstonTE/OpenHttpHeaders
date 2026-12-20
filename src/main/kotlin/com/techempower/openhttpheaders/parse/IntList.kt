@@ -1,7 +1,7 @@
 package com.techempower.openhttpheaders.parse
 
-class IntList {
-  private var ints = IntArray(DEFAULT_CAPACITY)
+class IntList(initialCapacity: Int = DEFAULT_CAPACITY) {
+  private var ints = IntArray(initialCapacity)
   // Similar to `size` from List, this should appear to be a val
   val size: Int
     get() {
@@ -15,17 +15,59 @@ class IntList {
   private fun grow(minCapacity: Int): IntArray {
     val oldCapacity: Int = ints.size
     ints = if (oldCapacity > 0) {
-      listOf<Int>().size
       val newCapacity = newLength(
           oldCapacity,
           minCapacity - oldCapacity,  /* minimum growth */
-          oldCapacity shr 1 /* preferred growth */
+          oldCapacity /* preferred growth (2x) */
       )
       ints.copyOf(newCapacity)
     } else {
       IntArray(DEFAULT_CAPACITY.coerceAtLeast(minCapacity))
     }
     return ints
+  }
+
+  internal fun addBlock7(
+      v0: Int,
+      v1: Int,
+      v2: Int,
+      v3: Int,
+      v4: Int,
+      v5: Int,
+      v6: Int
+  ) {
+    val pos = listSize
+    val newSize = pos + 7
+    if (newSize > ints.size) {
+      grow(newSize)
+    }
+    val arr = ints
+    arr[pos] = v0
+    arr[pos + 1] = v1
+    arr[pos + 2] = v2
+    arr[pos + 3] = v3
+    arr[pos + 4] = v4
+    arr[pos + 5] = v5
+    arr[pos + 6] = v6
+    listSize = newSize
+  }
+
+  internal fun setBlockUpdate(
+      offset: Int,
+      grammarValue: Int,
+      rangeEndExclusive: Int,
+      numberOfChildren: Int
+  ) {
+    val arr = ints
+    arr[offset + 1] = grammarValue
+    arr[offset + 3] = rangeEndExclusive
+    arr[offset + 4] = numberOfChildren
+  }
+
+  internal fun getUnchecked(index: Int): Int = ints[index]
+
+  internal fun setUnchecked(index: Int, value: Int) {
+    ints[index] = value
   }
 
   /**
