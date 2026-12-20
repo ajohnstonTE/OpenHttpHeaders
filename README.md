@@ -112,7 +112,16 @@ For quicker iteration on a single benchmark class or method, pass Gradle propert
 ./gradlew jmh -PjmhIncludes=AcceptHeaderBenchmark -PjmhForks=1 -PjmhWarmupIterations=2 -PjmhIterations=3
 ```
 
-2. Record an official run into `benchmarks/history.jsonl` (`-Pname` is required;
+2. Compare the latest `results.json` against a recorded run in `benchmarks/history.jsonl`
+   (defaults to the latest recorded run; pass `-Pagainst=<num|name>` and optionally `-Prun=<num|name>` to diff two historical runs):
+
+```shell
+./gradlew compareBenchmark
+./gradlew compareBenchmark -Pagainst=baseline
+./gradlew compareBenchmark -Pagainst=1 -Prun=2
+```
+
+3. Record an official run into `benchmarks/history.jsonl` (`-Pname` is required;
    `-Pnotes` is optional):
 
 ```shell
@@ -120,7 +129,7 @@ For quicker iteration on a single benchmark class or method, pass Gradle propert
 ./gradlew recordBenchmark -Pname="ascii-bitmask" -Pnotes="Replace SetCharMatcher with bitmask"
 ```
 
-3. View charts and run history locally (serves `benchmarks/` on `http://localhost:8765/`,
+4. View charts and run history locally (serves `benchmarks/` on `http://localhost:8765/`,
    override with `-Pport=8080`; press Enter or Ctrl+C to stop):
 
 ```shell

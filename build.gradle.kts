@@ -152,6 +152,74 @@ fun toFiniteDouble(value: Any?): Double? {
   return if (d != null && d.isFinite()) d else null
 }
 
+@Suppress("UNCHECKED_CAST")
+fun parseJmhResultsFile(jmhResultsFile: File): Pair<List<Map<String, Any?>>, Map<String, Map<String, Any?>>> {
+  if (!jmhResultsFile.exists()) {
+    throw GradleException(
+        "No JMH results found at ${jmhResultsFile.path}. Run .\\gradlew.bat jmh first."
+    )
+  }
+  val rawEntries = JsonSlurper().parse(jmhResultsFile) as List<Map<String, Any?>>
+  if (rawEntries.isEmpty()) {
+    throw GradleException("JMH results file ${jmhResultsFile.path} contains no benchmark entries.")
+  }
+  val benchmarksMap = linkedMapOf<String, Map<String, Any?>>()
+  for (entry in rawEntries) {
+    val fullName = entry["benchmark"] as String
+    val parts = fullName.split('.')
+    val shortName = if (parts.size >= 2) "${parts[parts.size - 2]}.${parts.last()}" else fullName
+
+    val params = (entry["params"] as? Map<String, Any?>).orEmpty()
+    val paramSuffix = if (params.isEmpty()) {
+      ""
+    } else {
+      params.entries
+          .sortedBy { it.key }
+          .joinToString(prefix = "[", postfix = "]", separator = ",") { "${it.key}=${it.value}" }
+    }
+    val key = "$shortName$paramSuffix"
+
+    val primary = entry["primaryMetric"] as Map<String, Any?>
+    val secondary = (entry["secondaryMetrics"] as? Map<String, Any?>).orEmpty()
+    val allocMetric = secondary["gc.alloc.rate.norm"] as? Map<String, Any?>
+
+    val metricRecord = linkedMapOf<String, Any?>(
+        "score" to toFiniteDouble(primary["score"]),
+        "scoreError" to toFiniteDouble(primary["scoreError"]),
+        "unit" to primary["scoreUnit"],
+    )
+    if (allocMetric != null) {
+      metricRecord["allocBytes"] = toFiniteDouble(allocMetric["score"])
+      metricRecord["allocError"] = toFiniteDouble(allocMetric["scoreError"])
+    }
+    benchmarksMap[key] = metricRecord
+  }
+  return rawEntries to benchmarksMap
+}
+
+@Suppress("UNCHECKED_CAST")
+fun loadHistoryRuns(historyFile: File): List<Map<String, Any?>> {
+  if (!historyFile.exists()) return emptyList()
+  return historyFile.readLines()
+      .map { it.trim() }
+      .filter { it.isNotEmpty() }
+      .mapNotNull { line -> JsonSlurper().parseText(line) as? Map<String, Any?> }
+}
+
+fun findHistoryRun(runs: List<Map<String, Any?>>, selector: String): Map<String, Any?> {
+  val runNum = selector.toIntOrNull()
+  val match = if (runNum != null) {
+    runs.find { (it["run"] as? Number)?.toInt() == runNum }
+  } else {
+    runs.findLast { (it["name"] as? String).equals(selector, ignoreCase = true) }
+  }
+  if (match == null) {
+    val available = runs.joinToString(", ") { "#${it["run"]} \"${it["name"]}\"" }
+    throw GradleException("No recorded benchmark run matching \"$selector\". Available: $available")
+  }
+  return match
+}
+
 tasks.register("recordBenchmark") {
   group = "benchmarking"
   description = "Appends the latest JMH results.json as a named run to benchmarks/history.jsonl (-Pname=\"...\" required)"
@@ -168,71 +236,15 @@ tasks.register("recordBenchmark") {
     val runNotes = cliProps["notes"]?.trim()?.takeIf { it.isNotEmpty() }
 
     val jmhResultsFile = project.file("${project.buildDir}/results/jmh/results.json")
-    if (!jmhResultsFile.exists()) {
-      throw GradleException(
-          "No JMH results found at ${jmhResultsFile.path}. Run .\\gradlew.bat jmh first."
-      )
-    }
-
-    @Suppress("UNCHECKED_CAST")
-    val rawEntries = JsonSlurper().parse(jmhResultsFile) as List<Map<String, Any?>>
-    if (rawEntries.isEmpty()) {
-      throw GradleException("JMH results file ${jmhResultsFile.path} contains no benchmark entries.")
-    }
+    val (rawEntries, benchmarksMap) = parseJmhResultsFile(jmhResultsFile)
 
     val benchmarksDir = rootProject.file("benchmarks")
     benchmarksDir.mkdirs()
     val historyFile = File(benchmarksDir, "history.jsonl")
 
-    val existingRuns = if (historyFile.exists()) {
-      historyFile.readLines()
-          .map { it.trim() }
-          .filter { it.isNotEmpty() }
-          .mapNotNull { line ->
-            @Suppress("UNCHECKED_CAST")
-            (JsonSlurper().parseText(line) as? Map<String, Any?>)?.get("run") as? Number
-          }
-          .map { it.toInt() }
-    } else {
-      emptyList()
-    }
+    val existingRuns = loadHistoryRuns(historyFile)
+        .mapNotNull { (it["run"] as? Number)?.toInt() }
     val nextRun = (existingRuns.maxOrNull() ?: 0) + 1
-
-    val benchmarksMap = linkedMapOf<String, Map<String, Any?>>()
-    for (entry in rawEntries) {
-      val fullName = entry["benchmark"] as String
-      val parts = fullName.split('.')
-      val shortName = if (parts.size >= 2) "${parts[parts.size - 2]}.${parts.last()}" else fullName
-
-      @Suppress("UNCHECKED_CAST")
-      val params = (entry["params"] as? Map<String, Any?>).orEmpty()
-      val paramSuffix = if (params.isEmpty()) {
-        ""
-      } else {
-        params.entries
-            .sortedBy { it.key }
-            .joinToString(prefix = "[", postfix = "]", separator = ",") { "${it.key}=${it.value}" }
-      }
-      val key = "$shortName$paramSuffix"
-
-      @Suppress("UNCHECKED_CAST")
-      val primary = entry["primaryMetric"] as Map<String, Any?>
-      @Suppress("UNCHECKED_CAST")
-      val secondary = (entry["secondaryMetrics"] as? Map<String, Any?>).orEmpty()
-      @Suppress("UNCHECKED_CAST")
-      val allocMetric = secondary["gc.alloc.rate.norm"] as? Map<String, Any?>
-
-      val metricRecord = linkedMapOf<String, Any?>(
-          "score" to toFiniteDouble(primary["score"]),
-          "scoreError" to toFiniteDouble(primary["scoreError"]),
-          "unit" to primary["scoreUnit"],
-      )
-      if (allocMetric != null) {
-        metricRecord["allocBytes"] = toFiniteDouble(allocMetric["score"])
-        metricRecord["allocError"] = toFiniteDouble(allocMetric["scoreError"])
-      }
-      benchmarksMap[key] = metricRecord
-    }
 
     val first = rawEntries.first()
     val gitCommit = runGitCommand("rev-parse", "--short", "HEAD")
@@ -260,6 +272,82 @@ tasks.register("recordBenchmark") {
 
     historyFile.appendText(JsonOutput.toJson(record) + "\n")
     println("Recorded run #$nextRun (\"$runName\") with ${benchmarksMap.size} benchmarks -> ${historyFile.relativeTo(rootProject.projectDir)}")
+  }
+}
+
+tasks.register("compareBenchmark") {
+  group = "benchmarking"
+  description = "Compares latest results.json (or -Prun=<num|name>) against a recorded run in benchmarks/history.jsonl (-Pagainst=<num|name>, defaults to latest)"
+
+  doLast {
+    val cliProps = gradle.startParameter.projectProperties
+    val historyFile = rootProject.file("benchmarks/history.jsonl")
+    val runs = loadHistoryRuns(historyFile)
+    if (runs.isEmpty()) {
+      throw GradleException("No recorded runs found in ${historyFile.path}. Run recordBenchmark first.")
+    }
+
+    val againstProp = cliProps["against"]?.trim()?.takeIf { it.isNotEmpty() }
+    val runProp = cliProps["run"]?.trim()?.takeIf { it.isNotEmpty() }
+
+    val baseRun = if (againstProp != null) {
+      findHistoryRun(runs, againstProp)
+    } else {
+      runs.last()
+    }
+    @Suppress("UNCHECKED_CAST")
+    val baseBenchmarks = (baseRun["benchmarks"] as? Map<String, Map<String, Any?>>).orEmpty()
+    val baseLabel = "#${baseRun["run"]} \"${baseRun["name"]}\""
+
+    val (currentLabel, currentBenchmarks) = if (runProp != null) {
+      val curRun = findHistoryRun(runs, runProp)
+      @Suppress("UNCHECKED_CAST")
+      val map = (curRun["benchmarks"] as? Map<String, Map<String, Any?>>).orEmpty()
+      "#${curRun["run"]} \"${curRun["name"]}\"" to map
+    } else {
+      val jmhResultsFile = project.file("${project.buildDir}/results/jmh/results.json")
+      val (_, map) = parseJmhResultsFile(jmhResultsFile)
+      "results.json" to map
+    }
+
+    val nameWidth = (currentBenchmarks.keys.maxOfOrNull { it.length } ?: 20).coerceAtLeast(20)
+    println("Comparing $currentLabel against $baseLabel")
+    println("-".repeat(nameWidth + 56))
+    for ((key, curMetric) in currentBenchmarks) {
+      val baseMetric = baseBenchmarks[key]
+      val curScore = toFiniteDouble(curMetric["score"])
+      val curAlloc = toFiniteDouble(curMetric["allocBytes"])
+      val unit = (curMetric["unit"] as? String) ?: "us/op"
+      if (baseMetric == null || curScore == null) {
+        val scoreStr = curScore?.let { String.format("%.3f", it) } ?: "n/a"
+        val allocStr = curAlloc?.let { String.format("%.0f B", it) } ?: "n/a"
+        println(String.format("%-${nameWidth}s  %7s %-5s (new)   | %s", key, scoreStr, unit.removeSuffix("/op"), allocStr))
+        continue
+      }
+      val baseScore = toFiniteDouble(baseMetric["score"])
+      val baseAlloc = toFiniteDouble(baseMetric["allocBytes"])
+      val speedup = if (baseScore != null && curScore > 0.0) {
+        String.format("%5.2fx", baseScore / curScore)
+      } else {
+        "  n/a"
+      }
+      val allocPart = if (baseAlloc != null && curAlloc != null) {
+        String.format("%6.0f -> %6.0f B", baseAlloc, curAlloc)
+      } else {
+        "n/a"
+      }
+      println(
+          String.format(
+              "%-${nameWidth}s  %7.3f -> %7.3f %-2s (%s) | %s",
+              key,
+              baseScore ?: 0.0,
+              curScore,
+              unit.removeSuffix("/op"),
+              speedup,
+              allocPart
+          )
+      )
+    }
   }
 }
 
