@@ -72,18 +72,20 @@ internal class Tokenizer(
       transformedScopeValue: String,
       scope: ProcessScope
   ) {
+    // Preserve transformed text already recorded by a child CaptureGrammar's own scope.
+    if (scope.getTransformedText(targetNodeIndex) != null) {
+      return
+    }
     val origStart = state.getRangeStartInclusive(targetNodeIndex)
     val origEnd = state.getRangeEndExclusive(targetNodeIndex)
     var startInclusive = origStart - originalStartInclusive
     var endExclusive = origEnd - originalStartInclusive
-    val origLast = origEnd - 1
     for (i in 0 until transforms.size) {
       val transform = transforms[i]
-      val transformLast = transform.endExclusive - 1
-      if (transformLast < origStart) {
+      if (transform.endExclusive <= origStart && transform.startInclusive < origStart) {
         startInclusive += transform.offset
         endExclusive += transform.offset
-      } else if (transformLast <= origLast) {
+      } else if (transform.startInclusive >= origStart && transform.endExclusive <= origEnd) {
         endExclusive += transform.offset
       }
     }

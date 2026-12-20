@@ -68,13 +68,11 @@ internal class CompiledGrammar<T> private constructor(
 
     var stack = scratch.stack
     var events = scratch.events
-    var loopPos = scratch.loopPos
 
     var pc = 0
     var pos = 0
     var sp = 0
     var eventTop = 0
-    var loopPosTop = 0
     var maxPos = 0
 
     while (true) {
@@ -83,7 +81,6 @@ internal class CompiledGrammar<T> private constructor(
         OP_SUCCESS -> {
           scratch.stack = stack
           scratch.events = events
-          scratch.loopPos = loopPos
           return eventTop
         }
 
@@ -311,7 +308,7 @@ internal class CompiledGrammar<T> private constructor(
           stack[sp] = code[pc + 1] // FRAME_CHOICE_TAG is 0
           stack[sp + 1] = pos
           stack[sp + 2] = eventTop
-          stack[sp + 3] = loopPosTop
+          stack[sp + 3] = 0
           sp += FRAME_SIZE
           pc += 2
         }
@@ -391,27 +388,26 @@ internal class CompiledGrammar<T> private constructor(
           if (sp + FRAME_SIZE > stack.size) {
             stack = stack.copyOf(stack.size * 2)
           }
-          stack[sp] = code[pc + 1] // FRAME_CHOICE to donePc
+          stack[sp] = FRAME_LOOP_GUARD_TAG or code[pc + 1]
           stack[sp + 1] = pos
           stack[sp + 2] = eventTop
-          stack[sp + 3] = loopPosTop
+          stack[sp + 3] = 0
           sp += FRAME_SIZE
-          if (loopPosTop == loopPos.size) {
-            loopPos = loopPos.copyOf(loopPos.size * 2)
-          }
-          loopPos[loopPosTop] = pos
-          loopPosTop += 1
           pc += 2
         }
 
         OP_LOOP_GUARD_NEXT -> {
-          loopPosTop -= 1
-          val prevPos = loopPos[loopPosTop]
+          val expectedHeader = FRAME_LOOP_GUARD_TAG or code[pc + 2]
+          var k = sp - FRAME_SIZE
+          while (k >= 0 && stack[k] != expectedHeader) {
+            k -= FRAME_SIZE
+          }
+          val prevPos = if (k >= 0) stack[k + 1] else pos
           if (pos > prevPos) {
             pc = code[pc + 1]
           } else {
             // Zero-length match; exit loop cleanly
-            pc += 2
+            pc += 3
           }
         }
 
@@ -442,11 +438,10 @@ internal class CompiledGrammar<T> private constructor(
           val frameTag = header and FRAME_TAG_MASK
           val framePc = header and FRAME_PC_MASK
           when (frameTag) {
-            FRAME_CHOICE_TAG -> {
+            FRAME_CHOICE_TAG, FRAME_LOOP_GUARD_TAG -> {
               pc = framePc
               pos = stack[top + 1]
               eventTop = stack[top + 2]
-              loopPosTop = stack[top + 3]
               sp = top
               resumed = true
               break
@@ -497,7 +492,6 @@ internal class CompiledGrammar<T> private constructor(
         if (!resumed) {
           scratch.stack = stack
           scratch.events = events
-          scratch.loopPos = loopPos
           return -(maxPos + 1)
         }
       }
@@ -840,7 +834,7 @@ internal class CompiledGrammar<T> private constructor(
 
     private fun getEntryText(idx: Int): String {
       val pre = entryTransformedText[idx]
-      if (pre != null && transformCount == 0) {
+      if (pre != null) {
         return pre
       }
       return resolveText(entryStart[idx], entryEnd[idx], entryBeginEvt[idx], entryEndEvt[idx])
@@ -928,7 +922,6 @@ internal class CompiledGrammar<T> private constructor(
   private class VmScratch {
     var stack: IntArray = IntArray(256)
     var events: IntArray = IntArray(256)
-    var loopPos: IntArray = IntArray(16)
     var evalCursor: Int = 0
     var lastChildTransformedText: String? = null
     private var scopes: Array<CompiledScope?> = arrayOfNulls(8)
@@ -1211,13 +1204,17 @@ internal class CompiledGrammar<T> private constructor(
               emit2(OP_CHOICE, 0) + 1
             }
             compileNode(child)
-            if (mayBeEmpty) {
-              emit2(OP_LOOP_GUARD_NEXT, loopStart)
+            val loopNextDonePatch = if (mayBeEmpty) {
+              emit3(OP_LOOP_GUARD_NEXT, loopStart, 0) + 2
             } else {
               emit2(OP_JUMP, loopStart)
+              -1
             }
             val donePc = code.size
             code[choicePatch] = donePc
+            if (loopNextDonePatch >= 0) {
+              code[loopNextDonePatch] = donePc
+            }
             if (guardPatch >= 0) {
               code[guardPatch] = donePc
             }
@@ -1353,6 +1350,7 @@ internal class CompiledGrammar<T> private constructor(
     private const val FRAME_CHOICE_TAG = 0
     private const val FRAME_CHAR_REPEAT_TAG = 1 shl 30
     private const val FRAME_CHAR_OR_COUNT_TAG = 2 shl 30
+    private const val FRAME_LOOP_GUARD_TAG = 3 shl 30
 
     private const val EVT_TAG_SHIFT = 28
     private const val EVT_PAYLOAD_MASK = 0x0FFFFFFF
