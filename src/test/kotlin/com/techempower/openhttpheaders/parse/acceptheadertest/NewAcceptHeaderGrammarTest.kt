@@ -240,6 +240,30 @@ class NewAcceptHeaderGrammarTest : FunSpec({
                     ),
                 )
             ),
+            // Legacy empty list elements per RFC 7230 Section 7
+            TestCase(
+                header = "",
+                qValueKey = "q",
+                expected = emptyList()
+            ),
+            TestCase(
+                header = ",   ,",
+                qValueKey = "q",
+                expected = emptyList()
+            ),
+            TestCase(
+                header = ", text/html, , text/xml;q=0.9, ",
+                qValueKey = "q",
+                expected = listOf(
+                    MediaType(type = "text", subtype = "html"),
+                    MediaType(
+                        type = "text",
+                        subtype = "xml",
+                        quality = 0.9,
+                        parameters = mapOf("q" to "0.9")
+                    )
+                )
+            ),
         )
     ) {
       Rfc7231.parseAcceptHeader(

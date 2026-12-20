@@ -6,6 +6,7 @@ import com.techempower.openhttpheaders.parse.Grammar
 import com.techempower.openhttpheaders.parse.charMatcher
 import com.techempower.openhttpheaders.parse.div
 import com.techempower.openhttpheaders.parse.group
+import com.techempower.openhttpheaders.parse.optional
 import com.techempower.openhttpheaders.parse.orMore
 import com.techempower.openhttpheaders.parse.plus
 
@@ -49,44 +50,23 @@ internal class Rfc7230 {
         '.' / '^' / '_' / '`' / '|' / '~' / DIGIT / ALPHA
     val TOKEN = 1.orMore(T_CHAR)
 
-    /// https://www.rfc-editor.org/rfc/rfc7230#section-7
-    /*
-    TODO CURRENT: There are legacy list rules that must be allowed but
-     ignored. See here:
-     https://www.rfc-editor.org/rfc/rfc7230#section-7
-    */
-    /*
-    TODO CURRENT: For the legacy list rule, it needs to be able to capture
-     empty/optional values, *however* those empty values must not count
-     towards the total matches for the x.orMore. In other words, if it was
-     1.orMore and it matched all empty elements, then it isn't a match.
-     This means that it needs an IgnoreEmptyGrammar or something, which
-     would return an IGNORE flag if the count/contents should be ignored,
-     but *also* provide an index for the child since it can still take up
-     space (meaning it can't just assume a length of 1 like with
-     CharMatcherGrammars). For this to be possible, all grammars will need
-     to return longs instead of ints for the match function, with the index
-     and flag written into the long. However, in order for a parent to know
-     when backing off of a child if the child was an ignore child, it will
-     need to be able to access the flag of the child at will. This could be
-     stored as the value of the child, such that negative values are assumed
-     to be flags, but it might be better to just add another field to the
-     list to avoid that assumption, even if it's a memory hit. If it ends up
-     using the object approach in the end, then it really won't be a heavy
-     cost anyways.
-    */
-    /*
-    TODO: In the future, the flags should probably be bit-masked so that it
-     can actually have multiple flags stored in a single value.
-    */
+    // https://www.rfc-editor.org/rfc/rfc7230#section-7
+    // Recipient/legacy list rules allow and ignore empty list elements
+    // (leading, trailing, or consecutive commas with optional whitespace).
+    // Leading and trailing OWS are also accepted to match the RFC examples,
+    // and each whitespace run belongs to a single OWS so adjacent OWS rules
+    // cannot split spaces ambiguously during backtracking.
     // Note: IntelliJ thinks this is unused, but it's not. Must be a bug.
     @Suppress("unused")
     val `#`: (Grammar<*>) -> Grammar<String> = { grammar ->
-      grammar + 0.orMore(OWS + ',' + OWS + grammar)
+      OWS + optional(grammar + OWS) + 0.orMore(',' + OWS + optional(grammar + OWS))
     }
 
     // https://www.rfc-editor.org/rfc/rfc7230#section-7
     @Suppress("unused")
-    val `1#`: (Grammar<*>) -> Grammar<String> = { TODO() }
+    val `1#`: (Grammar<*>) -> Grammar<String> = { grammar ->
+      OWS + 0.orMore(',' + OWS) + grammar + OWS +
+          0.orMore(',' + OWS + optional(grammar + OWS))
+    }
   }
 }
